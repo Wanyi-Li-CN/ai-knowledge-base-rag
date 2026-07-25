@@ -2,10 +2,15 @@
 
 import { useState, useRef, useEffect } from 'react';
 import { chat, uploadFiles } from '@/lib/api';
+import AgentStatus from '@/components/AgentStatus';
 
 interface Message {
   role: 'user' | 'assistant';
   content: string;
+}
+
+interface AgentStatusData {
+  [key: string]: string;
 }
 
 export default function Home() {
@@ -15,6 +20,7 @@ export default function Home() {
   const [uploading, setUploading] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<string>('');
   const [uploadedCount, setUploadedCount] = useState(0);
+  const [agentStatus, setAgentStatus] = useState<AgentStatusData>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -45,7 +51,6 @@ export default function Home() {
         fileInputRef.current.value = '';
       }
 
-      // 移除旧的系统消息（以 "📄" 开头的消息），保留最新的汇总
       const filteredMessages = messages.filter(msg => !msg.content.startsWith('📄'));
       setMessages([
         ...filteredMessages,
@@ -71,9 +76,18 @@ export default function Home() {
     setInput('');
     setMessages(prev => [...prev, { role: 'user', content: userMessage }]);
     setLoading(true);
+    
+    // 重置 Agent 状态（等待新请求）
+    setAgentStatus({});
 
     try {
       const result = await chat(userMessage);
+      
+      // ✅ 关键：更新 Agent 状态到 UI
+      if (result.agent_status) {
+        setAgentStatus(result.agent_status);
+      }
+      
       setMessages(prev => [...prev, { 
         role: 'assistant', 
         content: result.answer || '未获取到回答' 
@@ -130,40 +144,60 @@ export default function Home() {
         </div>
       )}
 
-      {/* 消息列表 */}
-      <div className="flex-1 overflow-y-auto px-4 py-6 max-w-3xl mx-auto w-full">
-        {messages.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-gray-400">
-            <div className="text-6xl mb-4">🤖</div>
-            <p className="text-lg">欢迎使用 AI 知识库问答系统</p>
-            <p className="text-sm">点击「上传文档」添加知识库，然后开始提问</p>
-          </div>
-        ) : (
-          messages.map((msg, idx) => (
-            <div
-              key={idx}
-              className={`flex mb-4 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-            >
+      {/* 主体：消息列表 + Agent 状态侧边栏 */}
+      <div className="flex-1 flex overflow-hidden">
+        {/* 消息列表 */}
+        <div className="flex-1 overflow-y-auto px-4 py-6 max-w-3xl mx-auto w-full">
+          {messages.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-gray-400">
+              <div className="text-6xl mb-4">🤖</div>
+              <p className="text-lg">欢迎使用 AI 知识库问答系统</p>
+              <p className="text-sm">点击「上传文档」添加知识库，然后开始提问</p>
+            </div>
+          ) : (
+            messages.map((msg, idx) => (
               <div
-                className={`max-w-[80%] rounded-lg px-4 py-3 ${
-                  msg.role === 'user'
-                    ? 'bg-blue-500 text-white'
-                    : 'bg-white border border-gray-200 text-gray-800'
-                }`}
+                key={idx}
+                className={`flex mb-4 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
               >
-                <p className="whitespace-pre-wrap">{msg.content}</p>
+                <div
+                  className={`max-w-[80%] rounded-lg px-4 py-3 ${
+                    msg.role === 'user'
+                      ? 'bg-blue-500 text-white'
+                      : 'bg-white border border-gray-200 text-gray-800'
+                  }`}
+                >
+                  <p className="whitespace-pre-wrap">{msg.content}</p>
+                </div>
+              </div>
+            ))
+          )}
+          {loading && (
+            <div className="flex justify-start mb-4">
+              <div className="bg-white border border-gray-200 rounded-lg px-4 py-3 text-gray-400">
+                <span className="inline-block animate-pulse">🤔 思考中...</span>
               </div>
             </div>
-          ))
-        )}
-        {loading && (
-          <div className="flex justify-start mb-4">
-            <div className="bg-white border border-gray-200 rounded-lg px-4 py-3 text-gray-400">
-              <span className="inline-block animate-pulse">🤔 思考中...</span>
-            </div>
+          )}
+          <div ref={messagesEndRef} />
+        </div>
+
+        {/* Agent 状态侧边栏（桌面端） */}
+        <div className="w-64 p-4 border-l border-gray-200 bg-gray-50/50 hidden lg:block overflow-y-auto">
+          <AgentStatus externalStatus={agentStatus} />
+        </div>
+      </div>
+
+      {/* Agent 状态折叠面板（移动端） */}
+      <div className="lg:hidden px-4 py-2 border-t border-gray-200 bg-white">
+        <details className="text-sm">
+          <summary className="cursor-pointer text-gray-500 hover:text-gray-700">
+            🤖 Agent 状态
+          </summary>
+          <div className="mt-2">
+            <AgentStatus externalStatus={agentStatus} />
           </div>
-        )}
-        <div ref={messagesEndRef} />
+        </details>
       </div>
 
       {/* 输入框 */}

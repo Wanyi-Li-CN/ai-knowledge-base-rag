@@ -30,3 +30,17 @@ export async function uploadFiles(files: FileList) {
   
   return res.json();
 }
+
+// 新增：获取 Agent 状态
+export async function getAgentStatus() {
+  const res = await fetch(`${API_BASE}/agents/status`, {
+    method: 'GET',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  
+  if (!res.ok) {
+    throw new Error(`获取 Agent 状态失败: ${res.status}`);
+  }
+  
+  return res.json();
+}
