@@ -75,7 +75,7 @@ class QAAgent(BaseAgent):
         }
         
         payload = {
-            "model": settings.LLM_MODEL,
+            "model": "deepseek-v4-pro",  # ← 直接写死，不再用 settings.LLM_MODEL
             "messages": [
                 {"role": "system", "content": "你是一个基于私有知识库的问答助手，只根据提供的文档回答问题。"},
                 {"role": "user", "content": prompt}

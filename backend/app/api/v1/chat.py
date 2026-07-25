@@ -1,11 +1,12 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Optional, List
-import requests
-from app.core.config import settings
-from app.services.rag.vector_store import get_vector_store
+from app.services.agents.orchestration import AgentOrchestrator
 
 router = APIRouter()
+
+# 全局编排器实例
+orchestrator = AgentOrchestrator()
 
 class ChatRequest(BaseModel):
     question: str
@@ -19,97 +20,41 @@ class Source(BaseModel):
 class ChatResponse(BaseModel):
     answer: str
     sources: List[Source] = []
-
-def build_prompt(question: str, contexts: List[str]) -> str:
-    context_text = "\n\n---\n\n".join(contexts)
-    return f"""你是一个基于私有知识库的问答助手，请严格遵循以下规则：
-
-1. 只基于以下提供的文档片段回答问题
-2. 如果文档片段中没有相关信息，请直接说"根据当前知识库，我无法回答这个问题"
-3. 不要编造任何不在文档中的信息
-4. 回答要简洁、准确
-
-文档片段：
-{context_text}
-
-问题：{question}
-
-回答："""
+    agent_status: Optional[dict] = None
 
 @router.post("", response_model=ChatResponse)
 async def chat(request: ChatRequest):
     try:
         print("=" * 50)
-        print("=== chat 函数被调用 ===")
+        print("=== Agent 协同问答 ===")
         print(f"问题: {request.question}")
         
-        print(f"OPENAI_BASE_URL: {settings.OPENAI_BASE_URL}")
-        print(f"OPENAI_API_KEY: {settings.OPENAI_API_KEY[:15]}...")
-        print(f"LLM_MODEL: {settings.LLM_MODEL}")
-        
-        print("正在检索向量数据库...")
-        vector_store = get_vector_store()
-        retriever = vector_store.as_retriever(search_kwargs={"k": 4})
-        docs = retriever.invoke(request.question)
-        print(f"检索到 {len(docs)} 个文档片段")
-        
-        if not docs:
-            return ChatResponse(
-                answer="知识库中暂无相关内容，请先上传文档。",
-                sources=[]
-            )
-        
-        contexts = [doc.page_content for doc in docs]
-        sources = [
-            Source(
-                content=doc.page_content[:200] + "...",
-                source=doc.metadata.get("source", "未知")
-            )
-            for doc in docs
-        ]
-        
-        prompt = build_prompt(request.question, contexts)
-        print(f"Prompt 长度: {len(prompt)} 字符")
-        
-        api_url = f"{settings.OPENAI_BASE_URL}/chat/completions"
-        print(f"完整请求地址: {api_url}")
-        
-        headers = {
-            "Authorization": f"Bearer {settings.OPENAI_API_KEY}",
-            "Content-Type": "application/json"
-        }
-        
-        payload = {
-            "model": settings.LLM_MODEL,
-            "messages": [
-                {"role": "system", "content": "你是一个基于私有知识库的问答助手，只根据提供的文档回答问题。"},
-                {"role": "user", "content": prompt}
-            ],
-            "temperature": 0.1,
-        }
-        
-        print("正在发送请求到 DeepSeek API...")
-        response = requests.post(
-            api_url,
-            headers=headers,
-            json=payload,
-            timeout=30
+        # 使用 Agent 编排器处理问答
+        result = await orchestrator.chat(
+            question=request.question,
+            history=request.history
         )
         
-        print(f"响应状态码: {response.status_code}")
-        print(f"响应内容前200字符: {response.text[:200]}")
+        # 提取回答和来源
+        answer = result.get('answer', '未获取到回答')
+        sources_data = result.get('sources', [])
         
-        if response.status_code != 200:
-            raise Exception(f"DeepSeek API 错误: {response.status_code} - {response.text}")
+        sources = [
+            Source(
+                content=s.get('content', ''),
+                source=s.get('source', '未知')
+            )
+            for s in sources_data
+        ]
         
-        result = response.json()
-        answer = result["choices"][0]["message"]["content"]
         print(f"回答: {answer[:100]}...")
+        print(f"Agent 执行历史: {orchestrator.get_execution_history()}")
         print("=" * 50)
         
         return ChatResponse(
             answer=answer,
-            sources=sources
+            sources=sources,
+            agent_status=orchestrator.get_agent_status()
         )
         
     except Exception as e:
