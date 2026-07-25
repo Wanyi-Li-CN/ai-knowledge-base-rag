@@ -469,7 +469,7 @@ class HallucinationDetector(BaseAgent):
         }
         
         payload = {
-            "model": settings.LLM_MODEL,
+            "model": "deepseek-v4-pro",
             "messages": [{"role": "user", "content": prompt}],
             "temperature": temperature,
             "max_tokens": 512,

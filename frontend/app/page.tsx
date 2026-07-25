@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
-import { chat, uploadFiles } from '@/lib/api';
+import { chat, uploadFiles, getAgentStatus } from '@/lib/api';
 import AgentStatus from '@/components/AgentStatus';
 
 interface Message {
@@ -13,6 +13,13 @@ interface AgentStatusData {
   [key: string]: string;
 }
 
+// 执行步骤定义
+const EXECUTION_STEPS = [
+  { id: 'retrieve', label: '🔍 检索知识库', agent: 'RetrieverAgent' },
+  { id: 'generate', label: '💬 生成回答', agent: 'QAAgent' },
+  { id: 'verify', label: '🛡️ 幻觉检测', agent: 'HallucinationDetector' },
+];
+
 export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
@@ -21,8 +28,11 @@ export default function Home() {
   const [uploadStatus, setUploadStatus] = useState<string>('');
   const [uploadedCount, setUploadedCount] = useState(0);
   const [agentStatus, setAgentStatus] = useState<AgentStatusData>({});
+  const [activeStep, setActiveStep] = useState<number>(-1);
+  const [stepStatus, setStepStatus] = useState<'idle' | 'running' | 'done'>('idle');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const intervalRef = useRef<NodeJS.Timeout | null>(null);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -31,6 +41,53 @@ export default function Home() {
   useEffect(() => {
     scrollToBottom();
   }, [messages]);
+
+  // 轮询 Agent 状态
+  const pollAgentStatus = () => {
+    if (intervalRef.current) {
+      clearInterval(intervalRef.current);
+    }
+    
+    intervalRef.current = setInterval(async () => {
+      try {
+        const data = await getAgentStatus();
+        const agents = data.agents || {};
+        setAgentStatus(agents);
+        
+        // 根据 Agent 状态更新步骤
+        let completedCount = 0;
+        EXECUTION_STEPS.forEach((step) => {
+          if (agents[step.agent] === 'completed') {
+            completedCount++;
+          }
+        });
+        
+        // 更新当前激活的步骤
+        const runningIndex = EXECUTION_STEPS.findIndex(step => agents[step.agent] === 'running');
+        if (runningIndex !== -1) {
+          setActiveStep(runningIndex);
+          setStepStatus('running');
+        } else if (completedCount === EXECUTION_STEPS.length) {
+          setActiveStep(EXECUTION_STEPS.length - 1);
+          setStepStatus('done');
+          if (intervalRef.current) {
+            clearInterval(intervalRef.current);
+            intervalRef.current = null;
+          }
+        }
+      } catch (error) {
+        // 静默处理
+      }
+    }, 500);
+  };
+
+  // 停止轮询
+  const stopPolling = () => {
+    if (intervalRef.current) {
+      clearInterval(intervalRef.current);
+      intervalRef.current = null;
+    }
+  };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -77,29 +134,98 @@ export default function Home() {
     setMessages(prev => [...prev, { role: 'user', content: userMessage }]);
     setLoading(true);
     
-    // 重置 Agent 状态（等待新请求）
+    // 重置状态
+    setActiveStep(-1);
+    setStepStatus('idle');
     setAgentStatus({});
+    
+    // 添加执行中消息（带步骤）
+    setMessages(prev => [...prev, { 
+      role: 'assistant', 
+      content: '🔄 **正在执行 Agent 协同...**\n\n' + 
+        EXECUTION_STEPS.map((step) => `⏸️ ${step.label}`).join('\n')
+    }]);
+
+    // 开始轮询 Agent 状态
+    pollAgentStatus();
 
     try {
       const result = await chat(userMessage);
       
-      // ✅ 关键：更新 Agent 状态到 UI
+      // 停止轮询
+      stopPolling();
+      
+      // 构建最终回答
+      let finalContent = result.answer || '未获取到回答';
+      
+      // 添加幻觉检测摘要
+      if (result.hallucination_check) {
+        const hc = result.hallucination_check;
+        const levelMap: { [key: string]: string } = {
+          'none': '✅ 通过',
+          'low': '⚠️ 低风险',
+          'medium': '⚠️ 中等风险',
+          'high': '❌ 高风险'
+        };
+        const iconMap: { [key: string]: string } = {
+          'none': '✅',
+          'low': '⚠️',
+          'medium': '⚠️',
+          'high': '❌'
+        };
+        finalContent += `\n\n---\n🛡️ **幻觉检测**: ${iconMap[hc.level] || '✅'} ${levelMap[hc.level] || '未知'} (评分: ${hc.score}/10)`;
+        
+        if (hc.issues && hc.issues.length > 0) {
+          finalContent += `\n📋 检测问题: ${hc.issues.slice(0, 2).join('; ')}`;
+        }
+      }
+      
+      // 替换占位消息
+      setMessages(prev => {
+        const newMessages = [...prev];
+        for (let i = newMessages.length - 1; i >= 0; i--) {
+          if (newMessages[i].role === 'assistant' && 
+              newMessages[i].content.includes('正在执行 Agent 协同')) {
+            newMessages[i] = { 
+              role: 'assistant', 
+              content: finalContent
+            };
+            break;
+          }
+        }
+        return newMessages;
+      });
+      
+      // 更新 Agent 状态
       if (result.agent_status) {
         setAgentStatus(result.agent_status);
       }
       
-      setMessages(prev => [...prev, { 
-        role: 'assistant', 
-        content: result.answer || '未获取到回答' 
-      }]);
     } catch (error) {
-      setMessages(prev => [...prev, { 
-        role: 'assistant', 
-        content: '❌ 请求失败，请检查后端是否启动' 
-      }]);
+      stopPolling();
+      setMessages(prev => {
+        const newMessages = [...prev];
+        for (let i = newMessages.length - 1; i >= 0; i--) {
+          if (newMessages[i].role === 'assistant' && 
+              newMessages[i].content.includes('正在执行 Agent 协同')) {
+            newMessages[i] = { 
+              role: 'assistant', 
+              content: '❌ 请求失败，请检查后端是否启动' 
+            };
+            break;
+          }
+        }
+        return newMessages;
+      });
     } finally {
       setLoading(false);
+      setStepStatus('done');
     }
+  };
+
+  // 检查消息是否是步骤消息
+  const isStepMessage = (content: string) => {
+    return content.includes('正在执行 Agent 协同');
   };
 
   return (
@@ -155,24 +281,56 @@ export default function Home() {
               <p className="text-sm">点击「上传文档」添加知识库，然后开始提问</p>
             </div>
           ) : (
-            messages.map((msg, idx) => (
-              <div
-                key={idx}
-                className={`flex mb-4 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-              >
+            messages.map((msg, idx) => {
+              const isStepMsg = msg.role === 'assistant' && isStepMessage(msg.content);
+              
+              return (
                 <div
-                  className={`max-w-[80%] rounded-lg px-4 py-3 ${
-                    msg.role === 'user'
-                      ? 'bg-blue-500 text-white'
-                      : 'bg-white border border-gray-200 text-gray-800'
-                  }`}
+                  key={idx}
+                  className={`flex mb-4 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                 >
-                  <p className="whitespace-pre-wrap">{msg.content}</p>
+                  <div
+                    className={`max-w-[80%] rounded-lg px-4 py-3 ${
+                      msg.role === 'user'
+                        ? 'bg-blue-500 text-white'
+                        : 'bg-white border border-gray-200 text-gray-800'
+                    }`}
+                  >
+                    {isStepMsg ? (
+                      <div className="whitespace-pre-wrap">
+                        <p className="font-medium mb-2">🔄 正在执行 Agent 协同...</p>
+                        <div className="space-y-1 text-sm">
+                          {EXECUTION_STEPS.map((step, stepIdx) => {
+                            let icon = '⏸️';
+                            let textColor = 'text-gray-400';
+                            if (stepIdx < activeStep || (stepIdx === EXECUTION_STEPS.length - 1 && stepStatus === 'done')) {
+                              icon = '✅';
+                              textColor = 'text-green-600';
+                            } else if (stepIdx === activeStep && stepStatus === 'running') {
+                              icon = '🔄';
+                              textColor = 'text-blue-600 font-medium';
+                            }
+                            return (
+                              <div key={stepIdx} className={`flex items-center gap-2 ${textColor}`}>
+                                <span className="w-5 text-center">{icon}</span>
+                                <span>{step.label}</span>
+                                {stepIdx === activeStep && stepStatus === 'running' && (
+                                  <span className="inline-block w-1.5 h-1.5 bg-blue-500 rounded-full animate-pulse ml-1" />
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="whitespace-pre-wrap">{msg.content}</p>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
-          {loading && (
+          {loading && !messages.some(m => m.content.includes('正在执行 Agent 协同')) && (
             <div className="flex justify-start mb-4">
               <div className="bg-white border border-gray-200 rounded-lg px-4 py-3 text-gray-400">
                 <span className="inline-block animate-pulse">🤔 思考中...</span>
