@@ -1,6 +1,28 @@
 const API_BASE = 'http://localhost:8001/api/v1';
 
-export async function chat(question: string) {
+export interface ChatResponse {
+  answer: string;
+  sources: Array<{
+    content: string;
+    source: string;
+  }>;
+  status: string;
+  agent_history?: Array<{
+    agent: string;
+    status: string;
+  }>;
+  hallucination_check?: {
+    is_hallucination: boolean;
+    level: 'none' | 'low' | 'medium' | 'high';
+    score: number;
+    issues: string[];
+    suggestions: string[];
+    action: 'pass' | 'reject' | 'correct';
+    summary: string;
+  };
+}
+
+export async function chat(question: string): Promise<ChatResponse> {
   const res = await fetch(`${API_BASE}/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -31,7 +53,7 @@ export async function uploadFiles(files: FileList) {
   return res.json();
 }
 
-// 新增：获取 Agent 状态
+// 获取 Agent 状态
 export async function getAgentStatus() {
   const res = await fetch(`${API_BASE}/agents/status`, {
     method: 'GET',

@@ -4,6 +4,7 @@ from app.services.agents.scheduler import SchedulerAgent
 from app.services.agents.doc_parser_agent import DocParserAgent
 from app.services.agents.retriever_agent import RetrieverAgent
 from app.services.agents.qa_agent import QAAgent
+from app.services.agents.hallucination_detector import HallucinationDetector  # 新增
 from app.core.config import settings
 
 
@@ -25,6 +26,7 @@ class AgentOrchestrator:
             DocParserAgent(),
             RetrieverAgent(),
             QAAgent(),
+            HallucinationDetector(),  # 新增：幻觉检测 Agent
         ]
         self.scheduler.register_agents(agents)
     
@@ -58,7 +60,7 @@ class AgentOrchestrator:
     ) -> Dict[str, Any]:
         """
         问答场景
-        流程：RetrieverAgent → QAAgent
+        流程：RetrieverAgent → QAAgent → HallucinationDetector
         """
         context = AgentContext()
         context.user_query = question
@@ -76,7 +78,8 @@ class AgentOrchestrator:
             return {
                 'answer': '知识库中暂无相关内容，请先上传文档。',
                 'sources': [],
-                'status': 'no_results'
+                'status': 'no_results',
+                'hallucination_check': None
             }
         
         # 3. 问答生成
@@ -87,14 +90,26 @@ class AgentOrchestrator:
             contexts=context.metadata.get('contexts', [])
         )
         
-        # 4. 构建返回结果
+        # 4. 🔥 幻觉检测（新增）
+        context = await self.scheduler.run_single_agent(
+            'HallucinationDetector',
+            context,
+            answer=context.answer,
+            query=question,
+            contexts=context.metadata.get('contexts', []),
+            sources=context.metadata.get('sources', [])
+        )
+        
+        # 5. 构建返回结果
         sources = context.metadata.get('sources', [])
+        hallucination_check = context.metadata.get('hallucination_check', {})
         
         return {
             'answer': context.answer,
             'sources': sources,
             'status': 'success',
-            'agent_history': self.scheduler.get_history()
+            'agent_history': self.scheduler.get_history(),
+            'hallucination_check': hallucination_check  # 返回检测结果
         }
     
     async def full_pipeline(
