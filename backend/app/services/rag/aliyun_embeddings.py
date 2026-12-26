@@ -25,7 +25,14 @@ class AliyunEmbeddings(Embeddings):
             },
             timeout=30
         )
-        response.raise_for_status()
+        if response.status_code != 200:
+            detail = response.text
+            try:
+                payload = response.json()
+                detail = payload.get("error", {}).get("message") or detail
+            except ValueError:
+                pass
+            raise RuntimeError(f"向量化失败: {detail}")
         data = response.json()
         return [item["embedding"] for item in data["data"]]
     

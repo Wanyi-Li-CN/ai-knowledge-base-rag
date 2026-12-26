@@ -1,15 +1,18 @@
 from fastapi import APIRouter
-from app.services.agents.orchestration import AgentOrchestrator
+from app.services.agents.runtime import orchestrator
 
 router = APIRouter()
-orchestrator = AgentOrchestrator()
 
 @router.get("/status")
 async def get_all_agent_status():
     """获取所有 Agent 状态"""
+    history = [
+        {"agent": item.get("agent"), "status": item.get("status")}
+        for item in orchestrator.get_execution_history()
+    ]
     return {
         "agents": orchestrator.get_agent_status(),
-        "history": orchestrator.get_execution_history()
+        "history": history,
     }
 
 @router.post("/clear-history")
@@ -22,6 +25,7 @@ async def clear_history():
 async def reset_agents():
     """重置所有 Agent"""
     orchestrator.clear_history()
+    orchestrator.scheduler.reset_status()
     return {
         "message": "所有 Agent 已重置",
         "agents": orchestrator.get_agent_status()

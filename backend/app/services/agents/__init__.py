@@ -4,7 +4,11 @@ from .retriever_agent import RetrieverAgent
 from .qa_agent import QAAgent
 from .scheduler import SchedulerAgent
 from .orchestration import AgentOrchestrator
-from .hallucination_detector import HallucinationDetector  # 新增
+from .hallucination_detector import HallucinationDetector
+from .processor_agent import ProcessorAgent
+from .conflict_agent import ConflictAgent
+from .compliance_agent import ComplianceAgent
+from .compare_agent import CompareAgent
 
 __all__ = [
     'BaseAgent',
@@ -13,5 +17,6 @@ __all__ = [
     'QAAgent',
     'SchedulerAgent',
     'AgentOrchestrator',
-    'HallucinationDetector',  # 新增
+    'HallucinationDetector',
+    'ProcessorAgent',
 ]

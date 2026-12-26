@@ -1,7 +1,7 @@
 from typing import List, Dict, Any, Optional
 import asyncio
 from enum import Enum
-from app.services.agents.base_agent import BaseAgent, AgentContext, AgentPriority
+from app.services.agents.base_agent import BaseAgent, AgentContext, AgentPriority, AgentStatus
 
 
 class SchedulerAgent:
@@ -53,7 +53,6 @@ class SchedulerAgent:
         self.execution_history.append({
             'agent': agent_name,
             'status': agent.status.value,
-            'result': result,
         })
         
         return result
@@ -111,6 +110,14 @@ class SchedulerAgent:
         清空执行历史
         """
         self.execution_history = []
+
+    def reset_status(self) -> None:
+        """
+        将所有 Agent 恢复为待命，便于下一轮问答重新展示进度
+        """
+        for agent in self.agents.values():
+            agent.status = AgentStatus.IDLE
+            agent._error = None
     
     def get_agent_status(self) -> Dict[str, str]:
         """

@@ -150,10 +150,29 @@ class HallucinationDetector(BaseAgent):
             'summary': self._generate_summary(result)
         }
         
-        # 如果检测到幻觉，在回答中添加警告标记
-        if result.is_hallucination and result.level.value in ['medium', 'high']:
+        # 按检测动作处理回答：拒答、按知识库改写，或仅附加提示
+        if result.action == "reject":
+            context.answer = "根据当前知识库，无法给出可核验的回答。请换一种问法，或补充相关文档后再问。"
+            result.details['final_action'] = 'reject'
+        elif result.action == "correct":
+            corrected = await self._correct_answer(query, answer, contexts, result.issues)
+            if corrected:
+                context.answer = corrected
+                result.details['final_action'] = 'correct'
+                result.details['original_answer'] = answer[:300]
+            elif result.level.value in ['medium', 'high']:
+                warning = self._generate_warning(result)
+                context.answer = f"{warning}\n\n{context.answer}"
+                result.details['final_action'] = 'warn'
+        elif result.is_hallucination and result.level.value in ['medium', 'high']:
             warning = self._generate_warning(result)
             context.answer = f"{warning}\n\n{context.answer}"
+            result.details['final_action'] = 'warn'
+        else:
+            result.details['final_action'] = 'pass'
+
+        context.metadata['hallucination_check']['details'] = result.details
+        context.metadata['hallucination_check']['action'] = result.action
         
         print(f"✅ 幻觉检测完成: 等级={result.level.value}, 评分={result.score}/10, 动作={result.action}")
         print("=" * 40)
@@ -324,11 +343,16 @@ class HallucinationDetector(BaseAgent):
                 result['suggestions'].append("建议只基于知识库内容回答，避免使用外部知识表述")
                 result['confidence'] -= 0.2
         
-        # 2. 置信度评估（基于检索结果）
-        if contexts:
-            avg_confidence = min(1.0, len(contexts) / 4)  # 假设4个片段是理想状态
+        # 2. 置信度评估：优先看检索相似度，避免按文档问答时因片段少被误判
+        scores = [float(item.get("score") or 0) for item in (sources or []) if item.get("score") is not None]
+        if scores:
+            avg_confidence = sum(scores) / len(scores)
+        elif contexts:
+            avg_confidence = min(1.0, len(contexts) / 4)
+        else:
+            avg_confidence = 0.0
+        if contexts or sources:
             result['confidence'] = min(result['confidence'], avg_confidence)
-            
             if avg_confidence < 0.5:
                 result['has_boundary_violation'] = True
                 result['issues'].append(f"检索置信度较低 ({avg_confidence:.2f})")
@@ -457,6 +481,40 @@ class HallucinationDetector(BaseAgent):
     # 辅助方法
     # ============================================================
     
+    async def _correct_answer(
+        self,
+        query: str,
+        answer: str,
+        contexts: List[str],
+        issues: List[str],
+    ) -> str:
+        """按知识库改写无法核验的回答。"""
+        context_text = "\n\n".join(contexts[:4])
+        issue_text = "；".join(issues[:4]) if issues else "部分陈述缺少知识库依据"
+        prompt = f"""请根据知识库改写回答。只能使用知识库中的信息，删掉无法核验的内容。
+如果知识库不足以回答，请直接说“根据当前知识库，我无法回答这个问题”。
+如果原回答里有[1]、[2]这类引用编号，改写后请继续保留。
+
+【问题】
+{query}
+
+【原回答】
+{answer}
+
+【检测问题】
+{issue_text}
+
+【知识库】
+{context_text}
+
+改写后的回答："""
+        try:
+            corrected = await self._call_llm(prompt, temperature=0.1)
+            return corrected.strip()
+        except Exception as exc:
+            print(f"回答改写失败: {exc}")
+            return ""
+
     async def _call_llm(self, prompt: str, temperature: float = 0.1) -> str:
         """
         调用 LLM
@@ -469,10 +527,10 @@ class HallucinationDetector(BaseAgent):
         }
         
         payload = {
-            "model": "deepseek-v4-pro",
+            "model": settings.LLM_MODEL,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": temperature,
-            "max_tokens": 512,
+            "max_tokens": 1024,
         }
         
         response = requests.post(api_url, headers=headers, json=payload, timeout=30)
